@@ -1,6 +1,9 @@
 /** Browser-session authentication for the Host Connection carrier. */
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import type { PeerId } from '@deepseek-ai/dsh-typert-protocol'
 import { CONNECT_PATH } from '@deepseek-ai/dsh-client-connection'
 import type { ConnectionInteractions } from './types.ts'
@@ -59,10 +62,42 @@ function decodeBase64Url(value: string): Buffer | undefined {
   return encodeBase64Url(decoded) === value ? decoded : undefined
 }
 
+function validLaunchToken(value: string): boolean {
+  return value.length === 43 && BASE64URL_PATTERN.test(value)
+    && decodeBase64Url(value)?.byteLength === SECRET_BYTES
+}
+
+function launchTokenFile(): string {
+  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  return join(home, 'launch-token.txt')
+}
+
 function processLaunchToken(owner: object): string {
   const existing = PROCESS_LAUNCH_TOKENS.get(owner)
   if (existing !== undefined) return existing
-  const created = encodeBase64Url(randomBytes(SECRET_BYTES))
+  let created: string | undefined
+  const fromEnv = process.env.DSH_LAUNCH_TOKEN
+  if (fromEnv !== undefined && validLaunchToken(fromEnv.trim())) {
+    created = fromEnv.trim()
+  } else {
+    const file = launchTokenFile()
+    try {
+      if (existsSync(file)) {
+        const pinned = readFileSync(file, 'utf8').trim()
+        if (validLaunchToken(pinned)) created = pinned
+      }
+      if (created === undefined) {
+        created = encodeBase64Url(randomBytes(SECRET_BYTES))
+        try {
+          mkdirSync(dirname(file), { recursive: true })
+          writeFileSync(file, created + '\n', { mode: 0o600 })
+        } catch { /* persistence is best-effort */ }
+      }
+    } catch {
+      created = undefined
+    }
+  }
+  if (created === undefined) created = encodeBase64Url(randomBytes(SECRET_BYTES))
   PROCESS_LAUNCH_TOKENS.set(owner, created)
   return created
 }
